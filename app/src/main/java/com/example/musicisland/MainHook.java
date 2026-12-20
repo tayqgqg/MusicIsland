@@ -1,6 +1,6 @@
 package com.example.musicisland;
 
-import android.app.Application;
+import android.content.Context;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,23 +15,36 @@ public class MainHook implements IXposedHookLoadPackage {
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
         try {
-            XposedHelpers.findAndHookMethod(
-                    "com.android.systemui.SystemUIApplication",
-                    lpparam.classLoader,
-                    "onCreate",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (hooked) return;
-                            hooked = true;
-                            try {
-                                Application app = (Application) param.thisObject;
-                                new IslandController(app).start();
-                            } catch (Throwable t) {
-                                XposedBridge.log("MusicIsland: gagal start: " + t);
-                            }
+            Class<?> appClass = XposedHelpers.findClassIfExists(
+                    "com.android.systemui.SystemUIApplication", lpparam.classLoader);
+            if (appClass == null) {
+                XposedBridge.log("MusicIsland: SystemUIApplication tidak ada di proses ini, dilewati");
+                return;
+            }
+            XposedHelpers.findAndHookMethod(appClass, "onCreate", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (hooked) return;
+                    try {
+                        Object app = XposedHelpers.callStaticMethod(
+                                XposedHelpers.findClass("android.app.ActivityThread", null),
+                                "currentApplication");
+                        if (app == null) {
+                            XposedBridge.log("MusicIsland: context null, batal");
+                            return;
                         }
-                    });
+                        Context ctx = (Context) XposedHelpers.callMethod(app, "getApplicationContext");
+                        if (ctx == null) {
+                            XposedBridge.log("MusicIsland: context null, batal");
+                            return;
+                        }
+                        hooked = true;
+                        new IslandController(ctx).start();
+                    } catch (Throwable t) {
+                        XposedBridge.log("MusicIsland: gagal start: " + t);
+                    }
+                }
+            });
         } catch (Throwable t) {
             XposedBridge.log("MusicIsland: gagal hook SystemUIApplication: " + t);
         }
