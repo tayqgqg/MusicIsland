@@ -23,6 +23,7 @@ final class Cfg {
     static final String K_CARD_W = "card_w_dp";
     static final String K_CARD_H = "card_h_dp";
     static final String K_GRADIENT = "gradient";
+    static final String K_AVOID_HUN = "avoid_hun";
     static final String K_ANIM_STYLE = "anim_style";
     static final String K_ANIM_SPEED = "anim_speed";
 
@@ -52,6 +53,7 @@ final class Cfg {
     int cardWidthDp = 330;  // lebar kartu saat diperluas
     int cardHeightDp = 165; // tinggi kartu saat diperluas
     boolean gradient = true; // gradien warna dari sampul album
+    boolean avoidHeadsUp = true; // sembunyikan pil selagi ada notifikasi heads-up
     int animStyle = 0;      // indeks ANIM_NAMES
     int animSpeedPct = 100; // 50..200, makin besar makin cepat
 
@@ -72,6 +74,7 @@ final class Cfg {
         c.cardWidthDp = p.getInt(K_CARD_W, c.cardWidthDp);
         c.cardHeightDp = p.getInt(K_CARD_H, c.cardHeightDp);
         c.gradient = p.getBoolean(K_GRADIENT, c.gradient);
+        c.avoidHeadsUp = p.getBoolean(K_AVOID_HUN, c.avoidHeadsUp);
         c.animStyle = p.getInt(K_ANIM_STYLE, c.animStyle);
         c.animSpeedPct = p.getInt(K_ANIM_SPEED, c.animSpeedPct);
         if (c.animStyle < 0 || c.animStyle >= ANIM_NAMES.length) c.animStyle = 0;

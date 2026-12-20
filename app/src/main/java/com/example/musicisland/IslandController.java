@@ -137,6 +137,10 @@ public class IslandController {
         }
     }
 
+    private boolean headsUp;
+    private Object hunMgr;
+    private int hunIdle;
+    private long hunSince;
     private boolean started, attached, expanded;
     private boolean screenOn = true, portrait = true;
     private boolean playing, wasPlaying, liked, shuffleOn;
@@ -148,8 +152,12 @@ public class IslandController {
     private String title = "", artist = "";
     private Bitmap art;
 
+    /** Dipakai hook HeadsUpManager di MainHook. */
+    static volatile IslandController instance;
+
     public IslandController(Context context) {
         this.ctx = context;
+        instance = this;
         wSpring.restDelta = 0.3f;
         wSpring.restSpeed = 4f;
         wSpring.tune(0.40f, 0.85f);
@@ -301,6 +309,66 @@ public class IslandController {
         @Override
         public void run() {
             if (attached && expanded) setExpanded(false);
+        }
+    };
+
+    // ------------------------------------------------------------------ heads-up
+
+    /** Dipanggil dari hook HeadsUpManager (thread mana pun). added=false untuk penghapusan. */
+    void onHeadsUp(final Object mgr, final boolean added) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!cfg.avoidHeadsUp) return;
+                if (mgr != null) hunMgr = mgr;
+                if (added) {
+                    headsUp = true;
+                    hunSince = SystemClock.uptimeMillis();
+                    hunIdle = 0;
+                    applyVisibility();
+                }
+                if (headsUp) {
+                    handler.removeCallbacks(hunPoll);
+                    handler.postDelayed(hunPoll, added ? 500 : 150);
+                }
+            }
+        });
+    }
+
+    private Boolean readPinned() {
+        Object m = hunMgr;
+        if (m == null) return null;
+        try {
+            return (Boolean) XposedHelpers.callMethod(m, "hasPinnedHeadsUp");
+        } catch (Throwable ignored) {
+        }
+        try {
+            return (Boolean) XposedHelpers.callMethod(m, "hasHeadsUp");
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private final Runnable hunPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!headsUp) return;
+            long age = SystemClock.uptimeMillis() - hunSince;
+            Boolean pinned = readPinned();
+            boolean done;
+            if (pinned == null) {
+                done = age > 6500; // tidak bisa membaca status: tebak lama tampil heads-up
+            } else {
+                hunIdle = pinned ? 0 : hunIdle + 1;
+                done = hunIdle >= 2;
+            }
+            if (age > 15000) done = true;
+            if (done) {
+                headsUp = false;
+                applyVisibility();
+            } else {
+                handler.postDelayed(this, 300);
+            }
         }
     };
 
@@ -1059,7 +1127,7 @@ public class IslandController {
             locked = km != null && km.isKeyguardLocked();
         } catch (Throwable ignored) {
         }
-        boolean allowed = started && screenOn && !locked && !(cfg.hideLandscape && !portrait);
+        boolean allowed = started && screenOn && !locked && !(headsUp && cfg.avoidHeadsUp) && !(cfg.hideLandscape && !portrait);
         boolean show = allowed && ((current != null && (playing || recentPause)) || preview);
         if (next > 0) handler.postDelayed(applyRunnable, next + 50);
 

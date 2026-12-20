@@ -88,6 +88,7 @@ public class SettingsActivity extends Activity {
         slider("Auto-kecil setelah diperluas", Cfg.K_COLLAPSE, 2, 30, d.collapseSec, " dtk");
         toggle("Tap layar di luar pil untuk mengecilkan", Cfg.K_OUTSIDE, d.outside);
         toggle("Sembunyikan saat landscape", Cfg.K_LANDSCAPE, d.hideLandscape);
+        toggle("Beri jalan untuk notifikasi heads-up (pil muncul lagi setelahnya)", Cfg.K_AVOID_HUN, d.avoidHeadsUp);
 
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER);

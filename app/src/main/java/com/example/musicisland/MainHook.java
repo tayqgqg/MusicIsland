@@ -11,9 +11,57 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class MainHook implements IXposedHookLoadPackage {
     private static boolean hooked = false;
 
+    /** Nama kelas HeadsUpManager berbeda-beda antar versi Android/ROM; yang ada saja yang di-hook. */
+    private static final String[] HUN_CLASSES = {
+            "com.android.systemui.statusbar.AlertingNotificationManager",
+            "com.android.systemui.statusbar.notification.AlertingNotificationManager",
+            "com.android.systemui.statusbar.policy.HeadsUpManager",
+            "com.android.systemui.statusbar.policy.BaseHeadsUpManager",
+            "com.android.systemui.statusbar.policy.HeadsUpManagerPhone",
+            "com.android.systemui.statusbar.phone.HeadsUpManagerPhone",
+            "com.android.systemui.statusbar.notification.headsup.HeadsUpManager",
+            "com.android.systemui.statusbar.notification.headsup.HeadsUpManagerImpl",
+            "com.android.systemui.statusbar.notification.policy.MiuiHeadsUpManager",
+            "com.android.systemui.statusbar.policy.MiuiHeadsUpManager",
+    };
+    private static final String[] HUN_ADD = {"showNotification", "onAlertEntryAdded"};
+    private static final String[] HUN_REMOVE = {"removeNotification", "onAlertEntryRemoved"};
+
+    private static void hookHeadsUp(ClassLoader cl) {
+        int n = 0;
+        for (String cn : HUN_CLASSES) {
+            Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
+            if (c == null) continue;
+            for (String m : HUN_ADD) n += hookNamed(c, m, true);
+            for (String m : HUN_REMOVE) n += hookNamed(c, m, false);
+        }
+        XposedBridge.log("MusicIsland: hook heads-up terpasang: " + n);
+    }
+
+    private static int hookNamed(Class<?> c, String name, final boolean added) {
+        try {
+            int n = XposedBridge.hookAllMethods(c, name, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    IslandController i = IslandController.instance;
+                    if (i != null) i.onHeadsUp(param.thisObject, added);
+                }
+            }).size();
+            if (n > 0) XposedBridge.log("MusicIsland: hook " + c.getName() + "." + name);
+            return n;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
+        try {
+            hookHeadsUp(lpparam.classLoader);
+        } catch (Throwable t) {
+            XposedBridge.log("MusicIsland: hook heads-up gagal: " + t);
+        }
         try {
             Class<?> appClass = XposedHelpers.findClassIfExists(
                     "com.android.systemui.SystemUIApplication", lpparam.classLoader);
