@@ -42,7 +42,7 @@ import de.robv.android.xposed.XposedBridge;
 public class IslandController {
     private static final String TAG = "MusicIsland: ";
     /** Jenis window. Ganti ke TYPE_SYSTEM_OVERLAY (2006) kalau pil tidak muncul di atas aplikasi tertentu. */
-    private static final int WINDOW_TYPE = WindowManager.LayoutParams.TYPE_STATUS_BAR_PANEL;
+    private static final int WINDOW_TYPE = 2014;
 
     private final Context ctx;
     private final Handler handler = new Handler(Looper.getMainLooper());
