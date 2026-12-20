@@ -26,6 +26,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -59,14 +60,60 @@ public class IslandController {
 
     private Cfg cfg = new Cfg();
 
-    private LinearLayout root, collapsedRow, expandedCard, controlsRow;
+    /** root = isi window (transparan); island = pil/kartu yang dipotong dengan outline animasi. */
+    private FrameLayout root, island;
+    private View shade;
+    private LinearLayout collapsedRow, expandedCard, controlsRow;
     private ImageView coverSmall, coverBig;
     private TextView titleSmall, titleBig, artistBig, elapsedView, durationView;
     private EqView eqSmall, eqBig;
     private IconView btnLike, btnPrev, btnPlay, btnNext, btnShuffle;
     private ProgressView progress;
-    private GradientDrawable bg;
+    private GradientDrawable bg, shadeBg;
     private WindowManager.LayoutParams lp;
+
+    // ---- animasi pegas (spring) ala iOS
+    /** Ruang kosong di sisi window selama animasi, supaya overshoot pegas tidak terpotong. */
+    private int margin;
+    private int cardW, cardH, pillW, pillH, panelRadius;
+    private boolean shadeOn, animating;
+    private long lastFrameNanos;
+    private float visW, visH, visR;
+    private final Spring pSpring = new Spring(); // 0 = pil, 1 = kartu
+    private final Spring wSpring = new Spring(); // lebar pil (berubah mengikuti judul)
+
+    /** Pegas teredamp sederhana: x'' = -k(x - target) - c x'. */
+    private static final class Spring {
+        float x, v, target;
+        float k = 300f, c = 30f;
+        float restDelta = 0.002f, restSpeed = 0.02f;
+
+        void tune(float response, float dampingRatio) {
+            float w = (float) (2 * Math.PI / response);
+            k = w * w;
+            c = 2f * dampingRatio * w;
+        }
+
+        void snap(float value) {
+            x = value;
+            target = value;
+            v = 0f;
+        }
+
+        void step(float dt) {
+            final float h = 1f / 240f;
+            while (dt > 0f) {
+                float d = Math.min(h, dt);
+                v += (-k * (x - target) - c * v) * d;
+                x += v * d;
+                dt -= d;
+            }
+        }
+
+        boolean atRest() {
+            return Math.abs(x - target) < restDelta && Math.abs(v) < restSpeed;
+        }
+    }
 
     private boolean started, attached, expanded;
     private boolean screenOn = true, portrait = true;
@@ -81,6 +128,10 @@ public class IslandController {
 
     public IslandController(Context context) {
         this.ctx = context;
+        wSpring.restDelta = 0.3f;
+        wSpring.restSpeed = 4f;
+        wSpring.tune(0.40f, 0.85f);
+        pSpring.tune(0.36f, 0.88f);
     }
 
     private void log(String s) {
@@ -384,13 +435,41 @@ public class IslandController {
         int textColor = cfg.textColor();
         int dim = (textColor & 0x00FFFFFF) | 0xB3000000;
 
-        root = new LinearLayout(ctx);
-        root.setOrientation(LinearLayout.VERTICAL);
+        pillH = dp(cfg.pillHeightDp);
+        panelRadius = dp(28);
+        margin = dp(14);
+        int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+        int pad = dp(16);
+        cardW = Math.min(dp(cfg.cardWidthDp), screenW - dp(16));
+        cardH = dp(cfg.cardHeightDp);
+        int innerW = cardW - 2 * pad;
+        int innerH = cardH - 2 * pad;
+
+        root = new FrameLayout(ctx);
+        island = new FrameLayout(ctx);
         bg = new GradientDrawable();
-        root.setBackground(bg);
+        island.setBackground(bg);
+        // Bentuk pil/kartu digambar lewat outline yang dianimasikan, bukan lewat layout ulang.
+        island.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = Math.max(1, Math.round(visW));
+                int h = Math.max(1, Math.round(visH));
+                int l = Math.round((cardW - visW) / 2f);
+                outline.setRoundRect(l, 0, l + w, h, Math.min(visR, Math.min(w, h) / 2f));
+            }
+        });
+        island.setClipToOutline(true);
+        root.addView(island, new FrameLayout.LayoutParams(cardW, cardH, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        // lapisan gradasi warna sampul (memudar masuk saat kartu terbuka)
+        shadeBg = new GradientDrawable();
+        shade = new View(ctx);
+        shade.setBackground(shadeBg);
+        island.addView(shade, new FrameLayout.LayoutParams(cardW, cardH));
 
         // ---- pil kecil
-        int ph = dp(cfg.pillHeightDp);
+        int ph = pillH;
         int cs = Math.max(dp(14), ph - dp(12));
         int eqW = dp(18);
         collapsedRow = new LinearLayout(ctx);
@@ -406,14 +485,9 @@ public class IslandController {
         collapsedRow.addView(titleSmall, tlp);
         eqSmall = new EqView(ctx, cfg.accentColor());
         collapsedRow.addView(eqSmall, new LinearLayout.LayoutParams(eqW, dp(14)));
-        root.addView(collapsedRow, new LinearLayout.LayoutParams(WRAP, ph));
+        island.addView(collapsedRow, new FrameLayout.LayoutParams(WRAP, ph, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         // ---- kartu diperluas
-        int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
-        int pad = dp(16);
-        int cardW = Math.min(dp(cfg.cardWidthDp), screenW - dp(16));
-        int innerW = cardW - 2 * pad;
-        int innerH = dp(cfg.cardHeightDp) - 2 * pad;
 
         expandedCard = new LinearLayout(ctx);
         expandedCard.setOrientation(LinearLayout.VERTICAL);
@@ -470,10 +544,12 @@ public class IslandController {
         prow.addView(durationView, new LinearLayout.LayoutParams(WRAP, WRAP));
         expandedCard.addView(prow, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        root.addView(expandedCard, new LinearLayout.LayoutParams(innerW, innerH));
+        FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(innerW, innerH, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        elp.topMargin = pad;
+        island.addView(expandedCard, elp);
 
         // ---- aksi
-        root.setOnClickListener(new View.OnClickListener() {
+        island.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!expanded) {
@@ -576,14 +652,19 @@ public class IslandController {
         });
 
         expanded = false;
-        applyExpanded();
         lp = buildLp();
+        updatePillTarget();
+        pSpring.snap(0f);
+        wSpring.snap(wSpring.target);
+        animating = false;
+        render();
+        settleWindow();
     }
 
     private WindowManager.LayoutParams buildLp() {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                Math.max(1, pillW),
+                Math.max(1, pillH),
                 WINDOW_TYPE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -628,6 +709,9 @@ public class IslandController {
         btnShuffle.setActive(shuffleOn);
         applyBackground();
         updateProgress();
+        boolean widthChanged = updatePillTarget();
+        if (!animating) render();
+        if (widthChanged) startAnim();
     }
 
     private void updateProgress() {
@@ -659,35 +743,153 @@ public class IslandController {
 
     private void applyBackground() {
         if (bg == null) return;
-        bg.setCornerRadius(expanded ? dp(28) : dp(cfg.pillHeightDp) / 2f);
-        if (expanded && cfg.gradient && artColor != 0) {
+        bg.setColor(cfg.bgColor());
+        shadeOn = cfg.gradient && artColor != 0;
+        if (shadeOn) {
             int end = (cfg.bgColor() & 0xFF000000) | (artColor & 0x00FFFFFF);
-            bg.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-            bg.setColors(new int[]{cfg.bgColor(), end});
-        } else {
-            bg.setColor(cfg.bgColor());
+            shadeBg.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            shadeBg.setColors(new int[]{end & 0x00FFFFFF, end});
         }
     }
 
-    private void applyExpanded() {
-        if (root == null) return;
-        collapsedRow.setVisibility(expanded ? View.GONE : View.VISIBLE);
-        expandedCard.setVisibility(expanded ? View.VISIBLE : View.GONE);
-        if (expanded) {
-            int pad = dp(16);
-            root.setPadding(pad, pad, pad, pad);
-            root.setMinimumWidth(0);
-        } else {
-            root.setPadding(dp(8), 0, dp(10), 0);
-            root.setMinimumWidth(dp(cfg.pillWidthDp));
+    // ------------------------------------------------------------------ animasi
+
+    /** Hitung lebar pil dari judul saat ini. Return true kalau target lebar berubah. */
+    private boolean updatePillTarget() {
+        if (collapsedRow == null) return false;
+        int w = dp(cfg.pillWidthDp);
+        try {
+            collapsedRow.measure(View.MeasureSpec.makeMeasureSpec(cardW, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(pillH, View.MeasureSpec.EXACTLY));
+            w = Math.max(w, collapsedRow.getMeasuredWidth() + dp(18));
+        } catch (Throwable ignored) {
         }
-        applyBackground();
-        root.requestLayout();
+        w = Math.min(w, cardW);
+        boolean changed = Math.abs(w - wSpring.target) > 0.5f;
+        pillW = w;
+        wSpring.target = w;
+        if (!attached && !animating) wSpring.snap(w);
+        return changed && attached;
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    private static float smooth(float t) {
+        t = clamp01(t);
+        return t * t * (3f - 2f * t);
+    }
+
+    /** Gambar satu frame dari nilai pegas saat ini: ukuran, sudut, dan transparansi isi. */
+    private void render() {
+        if (island == null) return;
+        float p = pSpring.x;
+        float pc = clamp01(p);
+        float pw = wSpring.x;
+        float w = pw + (cardW - pw) * p;
+        float h = pillH + (cardH - pillH) * p;
+        w = Math.max(Math.min(w, cardW + 2 * margin), pw * 0.92f);
+        h = Math.max(Math.min(h, cardH + margin), pillH * 0.92f);
+        visW = w;
+        visH = h;
+        visR = (pillH / 2f) + (panelRadius - pillH / 2f) * pc;
+        island.invalidateOutline();
+
+        float cOut = 1f - smooth(pc / 0.35f);
+        float cIn = smooth((pc - 0.3f) / 0.55f);
+        collapsedRow.setAlpha(cOut);
+        collapsedRow.setVisibility(cOut <= 0.01f ? View.INVISIBLE : View.VISIBLE);
+        float s1 = 1f - 0.1f * pc;
+        collapsedRow.setScaleX(s1);
+        collapsedRow.setScaleY(s1);
+        expandedCard.setAlpha(cIn);
+        expandedCard.setVisibility(cIn <= 0.01f ? View.INVISIBLE : View.VISIBLE);
+        expandedCard.setPivotX((cardW - 2 * dp(16)) / 2f);
+        expandedCard.setPivotY(0f);
+        float s2 = 0.9f + 0.1f * pc;
+        expandedCard.setScaleX(s2);
+        expandedCard.setScaleY(s2);
+        shade.setAlpha(pc);
+        shade.setVisibility(shadeOn && pc > 0.01f ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    private void setWindowSize(int w, int h) {
+        if (lp == null) return;
+        w = Math.max(1, w);
+        h = Math.max(1, h);
+        if (lp.width == w && lp.height == h) return;
+        lp.width = w;
+        lp.height = h;
+        if (attached && root != null) {
+            try {
+                wm.updateViewLayout(root, lp);
+            } catch (Throwable t) {
+                log("updateViewLayout gagal: " + t);
+            }
+        }
+    }
+
+    /** Window pas seukuran pil/kartu saat diam, supaya area kosong tidak menelan sentuhan. */
+    private void settleWindow() {
+        setWindowSize(expanded ? cardW : pillW, expanded ? cardH : pillH);
+    }
+
+    /** Selama animasi window dibuat besar sekali, jadi tidak perlu layout ulang tiap frame. */
+    private void growWindow() {
+        setWindowSize(Math.max(cardW, pillW) + 2 * margin, cardH + margin);
+    }
+
+    private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long nanos) {
+            if (!animating) return;
+            float dt = lastFrameNanos == 0 ? 1f / 60f : (nanos - lastFrameNanos) / 1e9f;
+            lastFrameNanos = nanos;
+            dt = Math.max(0.001f, Math.min(dt, 0.05f));
+            pSpring.step(dt);
+            wSpring.step(dt);
+            render();
+            if (pSpring.atRest() && wSpring.atRest()) {
+                finishAnim();
+            } else {
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        }
+    };
+
+    private void startAnim() {
+        if (!attached) {
+            pSpring.snap(pSpring.target);
+            wSpring.snap(wSpring.target);
+            render();
+            settleWindow();
+            return;
+        }
+        if (animating) return;
+        animating = true;
+        lastFrameNanos = 0;
+        growWindow();
+        Choreographer.getInstance().postFrameCallback(frame);
+    }
+
+    private void finishAnim() {
+        animating = false;
+        pSpring.snap(pSpring.target);
+        wSpring.snap(wSpring.target);
+        render();
+        settleWindow();
     }
 
     private void setExpanded(boolean e) {
-        expanded = e;
-        applyExpanded();
+        if (expanded != e) {
+            expanded = e;
+            if (e) pSpring.tune(0.42f, 0.78f);
+            else pSpring.tune(0.36f, 0.88f);
+            wSpring.tune(0.40f, 0.85f);
+            pSpring.target = e ? 1f : 0f;
+            startAnim();
+        }
         resetCollapseTimer();
         handler.removeCallbacks(tick);
         if (expanded && attached) handler.post(tick);
@@ -753,6 +955,12 @@ public class IslandController {
     private void attach() {
         if (attached || root == null) return;
         try {
+            updatePillTarget();
+            wSpring.snap(wSpring.target);
+            pSpring.snap(expanded ? 1f : 0f);
+            animating = false;
+            render();
+            settleWindow();
             wm.addView(root, lp);
             attached = true;
             if (expanded) handler.post(tick);
@@ -764,9 +972,14 @@ public class IslandController {
     private void detach() {
         handler.removeCallbacks(collapseRunnable);
         handler.removeCallbacks(tick);
+        Choreographer.getInstance().removeFrameCallback(frame);
+        animating = false;
         if (expanded) {
             expanded = false;
-            applyExpanded();
+            pSpring.snap(0f);
+            wSpring.snap(wSpring.target);
+            render();
+            settleWindow();
         }
         if (!attached || root == null) return;
         try {
