@@ -12,6 +12,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
+import android.graphics.Region;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadata;
@@ -37,11 +38,15 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 
 import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
 
 /** Pil pemutar musik ala Dynamic Island, berjalan di proses SystemUI. */
 public class IslandController {
@@ -77,6 +82,9 @@ public class IslandController {
     private int margin;
     private int cardW, cardH, pillW, pillH, panelRadius;
     private boolean shadeOn, animating;
+    /** true = window tidak pernah diubah ukurannya; area sentuh dibatasi lewat touchable region. */
+    private boolean fixedWindow;
+    private Object insetsProxy;
     private long lastFrameNanos;
     private float visW, visH, visR;
     private final Spring pSpring = new Spring(); // 0 = pil, 1 = kartu
@@ -832,6 +840,10 @@ public class IslandController {
 
     /** Window pas seukuran pil/kartu saat diam, supaya area kosong tidak menelan sentuhan. */
     private void settleWindow() {
+        if (fixedWindow) {
+            growWindow();
+            return;
+        }
         setWindowSize(expanded ? cardW : pillW, expanded ? cardH : pillH);
     }
 
@@ -857,6 +869,61 @@ public class IslandController {
             }
         }
     };
+
+    /**
+     * Batasi area sentuh window ke pil/kartu yang kelihatan, jadi ukuran window bisa tetap.
+     * Mengubah ukuran window saat animasi membuat ROM menganimasikan window-nya (pil terlihat bergeser).
+     * Memakai API tersembunyi lewat refleksi; kalau gagal, jatuh ke cara ubah-ukuran-window.
+     */
+    private void installTouchRegion() {
+        fixedWindow = false;
+        insetsProxy = null;
+        try {
+            Class<?> li = Class.forName("android.view.ViewTreeObserver$OnComputeInternalInsetsListener");
+            Object proxy = Proxy.newProxyInstance(li.getClassLoader(), new Class<?>[]{li},
+                    new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, Method m, Object[] a) {
+                            String n = m.getName();
+                            if ("onComputeInternalInsets".equals(n) && a != null && a.length > 0) {
+                                try {
+                                    fillTouchRegion(a[0]);
+                                } catch (Throwable ignored) {
+                                }
+                                return null;
+                            }
+                            if ("hashCode".equals(n)) return System.identityHashCode(p);
+                            if ("equals".equals(n)) return p == (a == null ? null : a[0]);
+                            return null;
+                        }
+                    });
+            XposedHelpers.callMethod(root.getViewTreeObserver(), "addOnComputeInternalInsetsListener", proxy);
+            insetsProxy = proxy;
+            fixedWindow = true;
+        } catch (Throwable t) {
+            log("touch region tidak tersedia, pakai ubah-ukuran-window: " + t);
+        }
+    }
+
+    private void removeTouchRegion() {
+        if (insetsProxy != null && root != null) {
+            try {
+                XposedHelpers.callMethod(root.getViewTreeObserver(),
+                        "removeOnComputeInternalInsetsListener", insetsProxy);
+            } catch (Throwable ignored) {
+            }
+        }
+        insetsProxy = null;
+        fixedWindow = false;
+    }
+
+    private void fillTouchRegion(Object info) {
+        int w = root.getWidth() > 0 ? root.getWidth() : lp.width;
+        int l = Math.round((w - visW) / 2f);
+        Region r = (Region) XposedHelpers.getObjectField(info, "touchableRegion");
+        r.set(l, 0, l + Math.round(visW), Math.round(visH));
+        XposedHelpers.callMethod(info, "setTouchableInsets", 3); // TOUCHABLE_INSETS_REGION
+    }
 
     private void startAnim() {
         if (!attached) {
@@ -959,6 +1026,7 @@ public class IslandController {
             wSpring.snap(wSpring.target);
             pSpring.snap(expanded ? 1f : 0f);
             animating = false;
+            installTouchRegion();
             render();
             settleWindow();
             wm.addView(root, lp);
@@ -981,7 +1049,11 @@ public class IslandController {
             render();
             settleWindow();
         }
-        if (!attached || root == null) return;
+        if (!attached || root == null) {
+            removeTouchRegion();
+            return;
+        }
+        removeTouchRegion();
         try {
             wm.removeViewImmediate(root);
         } catch (Throwable t) {
