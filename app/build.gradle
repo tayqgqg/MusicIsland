@@ -1,0 +1,26 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.example.musicisland'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.example.musicisland'
+        minSdk 29
+        targetSdk 33
+        versionCode 1
+        versionName '1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // API Xposed hanya dipakai saat compile; saat runtime disediakan oleh LSPosed
+    compileOnly 'de.robv.android.xposed:api:82'
+}

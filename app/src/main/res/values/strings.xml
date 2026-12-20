@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Music Island</string>
+    <string name="xposed_description">Pil pemutar musik ala Dynamic Island di bawah notch (SystemUI MIUI 12)</string>
+</resources>
