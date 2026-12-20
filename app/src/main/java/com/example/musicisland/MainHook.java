@@ -2,7 +2,6 @@ package com.example.musicisland;
 
 import android.content.Context;
 
-import de.robv.android.xposed.AndroidAppHelper;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -30,7 +29,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (controller != null) return;
                     try {
-                        Context ctx = AndroidAppHelper.currentApplication();
+                        Object cur = XposedHelpers.callStaticMethod(XposedHelpers.findClass("android.app.ActivityThread", null), "currentApplication"); Context ctx = (cur instanceof Context) ? (Context) cur : null;
                         if (ctx == null) {
                             Object o = XposedHelpers.callMethod(param.thisObject, "getApplicationContext");
                             if (o instanceof Context) ctx = (Context) o;
