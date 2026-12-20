@@ -32,6 +32,10 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -55,6 +59,8 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 import de.robv.android.xposed.XSharedPreferences;
@@ -173,7 +179,7 @@ public class IslandController {
     }
 
     private static final long NOTIF_EXP_MS = 12000L;
-    private LinearLayout notifCard, notifActionRow, notifReplyRow;
+    private LinearLayout notifCard, notifActionRow, notifReplyRow, notifRows;
     private ImageView notifCardIcon;
     private TextView notifCardTitle, notifCardBody, notifSend;
     private EditText replyInput;
@@ -181,6 +187,10 @@ public class IslandController {
     private boolean notifExpanded, imeOn;
     private int notifExpH, islandH, screenH;
     private Act replyAct;
+
+    // ---- pil musik disembunyikan saat aplikasi pemutarnya terbuka
+    private boolean mediaAppFg, fgPolling;
+    private long fgGraceUntil;
 
     private boolean headsUp;
     private Object hunMgr;
@@ -458,27 +468,69 @@ public class IslandController {
                 }
             }
             if (!(o instanceof StatusBarNotification)) return false;
-            final StatusBarNotification sbn = (StatusBarNotification) o;
-            final Notification n = sbn.getNotification();
-            if (n == null || sbn.isOngoing() || n.fullScreenIntent != null) return false;
-            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return false;
-            if (skipCategory(n.category)) return false;
-            Bundle ex = n.extras;
-            if (ex == null) return false;
-            CharSequence t = ex.getCharSequence(Notification.EXTRA_TITLE);
-            CharSequence x = ex.getCharSequence(Notification.EXTRA_TEXT);
-            if (x == null) x = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
-            if (TextUtils.isEmpty(t) && TextUtils.isEmpty(x)) return false;
-            if (TextUtils.isEmpty(t)) {
-                try {
-                    t = ctx.getPackageManager().getApplicationLabel(
-                            ctx.getPackageManager().getApplicationInfo(sbn.getPackageName(), 0));
-                } catch (Throwable ignored) {
+            final StatusBarNotification sbn0 = (StatusBarNotification) o;
+            Notification n0 = sbn0.getNotification();
+            if (n0 == null || sbn0.isOngoing() || n0.fullScreenIntent != null) return false;
+
+            // Notifikasi grup (ringkasan): ambil anak-anaknya, tampilkan yang terbaru + daftar di kartu.
+            StatusBarNotification src = sbn0;
+            List<Item> items = null;
+            CharSequence groupHead = null;
+            if ((n0.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
+                List<StatusBarNotification> kids = groupChildren(sbn0);
+                items = new ArrayList<>();
+                for (StatusBarNotification k : kids) {
+                    Item it = itemOf(k);
+                    if (it != null) items.add(it);
+                }
+                if (items.isEmpty()) return false; // tidak ketemu isinya: biarkan heads-up bawaan
+                src = items.get(0).sbn;
+                groupHead = appLabel(sbn0.getPackageName());
+                if (items.size() == 1) {
+                    items = null;
+                    groupHead = null;
+                }
+            } else {
+                remember(sbn0);
+                if (n0.getGroup() != null) {
+                    // anak grup (mis. beberapa chat dari aplikasi yang sama): tampilkan saudaranya juga
+                    List<StatusBarNotification> kids = groupChildren(sbn0);
+                    boolean has = false;
+                    for (StatusBarNotification k : kids) {
+                        if (k.getKey().equals(sbn0.getKey())) has = true;
+                    }
+                    if (!has) kids.add(0, sbn0);
+                    List<Item> l = new ArrayList<>();
+                    for (StatusBarNotification k : kids) {
+                        Item it = itemOf(k);
+                        if (it != null) l.add(it);
+                    }
+                    if (l.size() > 1) {
+                        items = l;
+                        src = l.get(0).sbn;
+                        groupHead = appLabel(sbn0.getPackageName());
+                    }
                 }
             }
+            final Notification n = src.getNotification();
+            if (n == null || src.isOngoing() || n.fullScreenIntent != null) return false;
+            if (skipCategory(n.category)) return false;
+            Item first = itemOf(src);
+            if (first == null) return false;
+            CharSequence t = first.title;
+            final CharSequence x = first.text;
+            if (items != null && items.size() > 1) t = t + "  (+" + (items.size() - 1) + ")";
             final CharSequence title = t, text = x;
             final CharSequence body = buildBody(n, x);
             final List<Act> acts = readActions(n);
+            final List<Item> fItems = items;
+            final CharSequence fHead = groupHead;
+            if (fItems != null) {
+                // balasan diarahkan ke percakapan terbaru; beri tahu di petunjuknya
+                for (Act a : acts) {
+                    if (a.reply) a.hint = "Balas ke " + first.title;
+                }
+            }
             handler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -499,7 +551,7 @@ public class IslandController {
                         } catch (Throwable ignored) {
                         }
                     }
-                    showNotif(title, text, d, tinted, n.contentIntent, body, acts);
+                    showNotif(title, text, d, tinted, n.contentIntent, body, acts, fItems, fHead);
                 }
             });
             return true;
@@ -507,6 +559,90 @@ public class IslandController {
             log("takeOver gagal: " + t);
             return false;
         }
+    }
+
+    /** Satu baris notifikasi anak dalam grup. */
+    private static final class Item {
+        StatusBarNotification sbn;
+        CharSequence title, text;
+        PendingIntent pi;
+    }
+
+    private CharSequence appLabel(String pkg) {
+        try {
+            return ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(pkg, 0));
+        } catch (Throwable t) {
+            return pkg;
+        }
+    }
+
+    private Item itemOf(StatusBarNotification s) {
+        Notification n = s.getNotification();
+        if (n == null || n.extras == null) return null;
+        CharSequence t = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence x = n.extras.getCharSequence(Notification.EXTRA_TEXT);
+        if (x == null) x = n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        if (TextUtils.isEmpty(t) && TextUtils.isEmpty(x)) return null;
+        if (TextUtils.isEmpty(t)) t = appLabel(s.getPackageName());
+        Item it = new Item();
+        it.sbn = s;
+        it.title = t;
+        it.text = x;
+        it.pi = n.contentIntent;
+        return it;
+    }
+
+    /** Cadangan kalau daftar notifikasi aktif tidak bisa dibaca: notifikasi tunggal yang pernah lewat. */
+    private final List<StatusBarNotification> recent = new ArrayList<>();
+
+    private void remember(StatusBarNotification s) {
+        synchronized (recent) {
+            for (int i = recent.size() - 1; i >= 0; i--) {
+                if (recent.get(i).getKey().equals(s.getKey())) recent.remove(i);
+            }
+            recent.add(s);
+            while (recent.size() > 30) recent.remove(0);
+        }
+    }
+
+    /** Anak-anak sebuah grup, terbaru dulu (tanpa ringkasan dan notifikasi berjalan). */
+    private List<StatusBarNotification> groupChildren(StatusBarNotification summary) {
+        List<StatusBarNotification> out = new ArrayList<>();
+        String gk = summary.getGroupKey();
+        try {
+            Object svc = XposedHelpers.callStaticMethod(
+                    XposedHelpers.findClass("android.os.ServiceManager", null), "getService", "notification");
+            Object nm = XposedHelpers.callStaticMethod(
+                    XposedHelpers.findClass("android.app.INotificationManager$Stub", null), "asInterface", svc);
+            Object arr = XposedHelpers.callMethod(nm, "getActiveNotifications", "com.android.systemui");
+            if (arr instanceof StatusBarNotification[]) {
+                for (StatusBarNotification s : (StatusBarNotification[]) arr) addChild(out, s, summary, gk);
+            }
+        } catch (Throwable t) {
+            log("daftar notifikasi aktif gagal: " + t);
+        }
+        if (out.isEmpty()) {
+            synchronized (recent) {
+                for (StatusBarNotification s : recent) addChild(out, s, summary, gk);
+            }
+        }
+        Collections.sort(out, new Comparator<StatusBarNotification>() {
+            @Override
+            public int compare(StatusBarNotification a, StatusBarNotification b) {
+                return Long.compare(b.getPostTime(), a.getPostTime());
+            }
+        });
+        return out;
+    }
+
+    private static void addChild(List<StatusBarNotification> out, StatusBarNotification s,
+                                 StatusBarNotification summary, String gk) {
+        if (s == null || s.getNotification() == null) return;
+        if (!s.getPackageName().equals(summary.getPackageName())) return;
+        if (s.getUser() == null || !s.getUser().equals(summary.getUser())) return;
+        if (gk == null || !gk.equals(s.getGroupKey())) return;
+        if ((s.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0 || s.isOngoing()) return;
+        out.add(s);
     }
 
     /** Isi lengkap untuk kartu: pesan terakhir (gaya percakapan), teks panjang, atau baris inbox. */
@@ -591,11 +727,12 @@ public class IslandController {
 
     private void showNotif(CharSequence title, CharSequence text, Drawable icon, boolean tinted,
                            PendingIntent pi) {
-        showNotif(title, text, icon, tinted, pi, text, null);
+        showNotif(title, text, icon, tinted, pi, text, null, null, null);
     }
 
     private void showNotif(CharSequence title, CharSequence text, Drawable icon, boolean tinted,
-                           PendingIntent pi, CharSequence body, List<Act> acts) {
+                           PendingIntent pi, CharSequence body, List<Act> acts,
+                           List<Item> items, CharSequence groupHead) {
         if (root == null || !started) return;
         if (notifExpanded) {
             closeIme();
@@ -603,7 +740,7 @@ public class IslandController {
             eSpring.target = 0f;
             handler.removeCallbacks(notifExpTimeout);
         }
-        fillNotifCard(title, body == null ? text : body, icon, tinted, acts);
+        fillNotifCard(groupHead != null ? groupHead : title, body == null ? text : body, icon, tinted, acts, items);
         notifIntent = pi;
         notifTitle.setText(title == null ? "" : title);
         notifText.setText(text == null ? "" : text);
@@ -649,10 +786,11 @@ public class IslandController {
     }
 
     private void fillNotifCard(CharSequence title, CharSequence body, Drawable icon, boolean tinted,
-                               List<Act> acts) {
+                               List<Act> acts, List<Item> items) {
         notifCardTitle.setText(title == null ? "" : title);
         notifCardBody.setText(body == null ? "" : body);
-        notifCardBody.setVisibility(TextUtils.isEmpty(body) ? View.GONE : View.VISIBLE);
+        notifCardBody.setVisibility(items != null || TextUtils.isEmpty(body) ? View.GONE : View.VISIBLE);
+        fillRows(items, acts);
         if (tinted) {
             int pd = dp(8);
             notifCardIcon.setPadding(pd, pd, pd, pd);
@@ -706,6 +844,54 @@ public class IslandController {
         return g;
     }
 
+    /** Daftar notifikasi grup: satu baris "judul isi" per notifikasi, ketuk untuk membuka. */
+    private void fillRows(List<Item> items, List<Act> acts) {
+        notifRows.removeAllViews();
+        if (items == null || items.size() < 2) {
+            notifRows.setVisibility(View.GONE);
+            return;
+        }
+        boolean extras = false;
+        if (acts != null) extras = !acts.isEmpty();
+        int max = extras ? 3 : 5;
+        int dim = (cfg.textColor() & 0x00FFFFFF) | 0xB3000000;
+        int shown = Math.min(max, items.size());
+        for (int i = 0; i < shown; i++) {
+            final Item it = items.get(i);
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            sb.append(it.title);
+            sb.setSpan(new StyleSpan(Typeface.BOLD), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(cfg.textColor()), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (!TextUtils.isEmpty(it.text)) {
+                int st = sb.length();
+                sb.append("  ").append(it.text);
+                sb.setSpan(new ForegroundColorSpan(dim), st, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            TextView row = makeText(13f, false, cfg.textColor());
+            row.setText(sb);
+            row.setPadding(0, dp(4), 0, dp(4));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        if (it.pi != null) it.pi.send();
+                    } catch (Throwable t) {
+                        log("buka notifikasi grup gagal: " + t);
+                    }
+                    dismissNotif();
+                }
+            });
+            notifRows.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+        if (items.size() > shown) {
+            TextView more = makeText(12f, false, dim);
+            more.setText("+" + (items.size() - shown) + " lainnya");
+            more.setPadding(0, dp(4), 0, 0);
+            notifRows.addView(more, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+        notifRows.setVisibility(View.VISIBLE);
+    }
+
     private void runAction(Act a) {
         try {
             if (a.pi != null) a.pi.send();
@@ -738,7 +924,7 @@ public class IslandController {
     }
 
     private void measureNotifCard() {
-        int maxH = dp(230);
+        int maxH = dp(270);
         try {
             notifCard.measure(View.MeasureSpec.makeMeasureSpec(cardW, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -857,6 +1043,23 @@ public class IslandController {
         }
     };
 
+    private static Item demoItem(String t, String x) {
+        Item i = new Item();
+        i.title = t;
+        i.text = x;
+        return i;
+    }
+
+    /** Contoh notifikasi grup untuk tombol "Coba notifikasi". */
+    private static List<Item> demoItems() {
+        List<Item> l = new ArrayList<>();
+        l.add(demoItem("ardyy p", "Malam bang, boleh tolong bantu cara atasi masalah ini?"));
+        l.add(demoItem("Grup Android", "Update modul terbaru sudah rilis"));
+        l.add(demoItem("Telegram", "Ahmad joined Telegram!"));
+        l.add(demoItem("Viral Group", "Ada pesan baru di grup"));
+        return l;
+    }
+
     private final Runnable demoNotif = new Runnable() {
         @Override
         public void run() {
@@ -875,7 +1078,8 @@ public class IslandController {
             showNotif("Music Island", "Contoh notifikasi: geser ke bawah atau tahan untuk memperluas",
                     null, false, null,
                     "Contoh notifikasi: geser ke bawah atau tahan untuk memperluas, lalu coba balas atau ketuk tombol aksi. "
-                            + "Ketuk kartu untuk membuka, geser ke atas untuk menutup.", acts);
+                            + "Ketuk kartu untuk membuka, geser ke atas untuk menutup.", acts,
+                    demoItems(), "Music Island");
         }
     };
 
@@ -1066,7 +1270,7 @@ public class IslandController {
         int pad = dp(16);
         cardW = Math.min(dp(cfg.cardWidthDp), screenW - dp(16));
         cardH = dp(cfg.cardHeightDp);
-        islandH = Math.max(cardH, dp(230));
+        islandH = Math.max(cardH, dp(270));
         screenH = ctx.getResources().getDisplayMetrics().heightPixels;
         int innerW = cardW - 2 * pad;
         int innerH = cardH - 2 * pad;
@@ -1223,6 +1427,12 @@ public class IslandController {
         hclp.leftMargin = dp(10);
         head.addView(hcol, hclp);
         notifCard.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+        notifRows = new LinearLayout(ctx);
+        notifRows.setOrientation(LinearLayout.VERTICAL);
+        notifRows.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rowsLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        rowsLp.topMargin = dp(8);
+        notifCard.addView(notifRows, rowsLp);
 
         notifActionRow = new LinearLayout(ctx);
         notifActionRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1825,6 +2035,12 @@ public class IslandController {
     /** Buka aplikasi pemutar yang sedang memutar musik. */
     private void openMediaApp() {
         if (current == null) return;
+        if (cfg.hideInApp) {
+            // sembunyikan pil seketika; pemantau aplikasi depan menjaganya tetap tersembunyi
+            mediaAppFg = true;
+            fgGraceUntil = SystemClock.uptimeMillis() + 3000;
+            handler.post(applyRunnable);
+        }
         try {
             PendingIntent pi = current.getSessionActivity();
             if (pi != null) {
@@ -1847,6 +2063,48 @@ public class IslandController {
 
     // ------------------------------------------------------------------ window
 
+    /** Paket aplikasi yang sedang di depan, atau null kalau tidak bisa dibaca. */
+    private String topPackage() {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            List<android.app.ActivityManager.RunningTaskInfo> t = am.getRunningTasks(1);
+            if (t != null && !t.isEmpty() && t.get(0).topActivity != null) {
+                return t.get(0).topActivity.getPackageName();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void startFgPoll() {
+        if (fgPolling || !cfg.hideInApp) return;
+        fgPolling = true;
+        handler.postDelayed(fgPoll, 600);
+    }
+
+    private final Runnable fgPoll = new Runnable() {
+        @Override
+        public void run() {
+            MediaController c = current;
+            if (!started || !screenOn || c == null || !cfg.hideInApp) {
+                fgPolling = false;
+                if (mediaAppFg) {
+                    mediaAppFg = false;
+                    applyVisibility();
+                }
+                return;
+            }
+            String top = topPackage();
+            boolean fg = top != null && top.equals(c.getPackageName());
+            if (!fg && SystemClock.uptimeMillis() < fgGraceUntil) fg = mediaAppFg; // aplikasi masih dibuka
+            if (fg != mediaAppFg) {
+                mediaAppFg = fg;
+                applyVisibility();
+            }
+            handler.postDelayed(this, 600);
+        }
+    };
+
     private void applyVisibility() {
         handler.removeCallbacks(applyRunnable);
         long now = SystemClock.uptimeMillis();
@@ -1867,7 +2125,9 @@ public class IslandController {
         } catch (Throwable ignored) {
         }
         boolean allowed = started && screenOn && !locked && !(headsUp && cfg.avoidHeadsUp) && !(cfg.hideLandscape && !portrait);
-        boolean musicShow = (current != null && (playing || recentPause)) || preview;
+        boolean musicShow = (current != null && (playing || recentPause) && !(cfg.hideInApp && mediaAppFg)) || preview;
+        if (cfg.hideInApp && mediaAppFg && expanded) setExpanded(false);
+        if (current != null && screenOn) startFgPoll();
         musicShown = musicShow;
         boolean show = allowed && (musicShow || notifVisible || nSpring.x > 0.01f);
         if (next > 0) handler.postDelayed(applyRunnable, next + 50);

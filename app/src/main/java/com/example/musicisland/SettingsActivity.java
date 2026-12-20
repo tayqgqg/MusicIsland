@@ -89,6 +89,7 @@ public class SettingsActivity extends Activity {
         toggle("Perluas notifikasi: geser ke bawah atau tahan (balas cepat & tombol aksi)", Cfg.K_NOTIF_EXPAND, d.notifExpand);
 
         section("Perilaku");
+        toggle("Sembunyikan pil musik saat aplikasi pemutarnya terbuka", Cfg.K_HIDE_IN_APP, d.hideInApp);
         slider("Tetap tampil setelah pause", Cfg.K_PAUSE, 0, 30, d.pauseSec, " dtk");
         slider("Auto-kecil setelah diperluas", Cfg.K_COLLAPSE, 2, 30, d.collapseSec, " dtk");
         toggle("Tap layar di luar pil untuk mengecilkan", Cfg.K_OUTSIDE, d.outside);
