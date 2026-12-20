@@ -18,6 +18,11 @@ final class Cfg {
     static final String K_COLLAPSE = "collapse_sec";
     static final String K_OUTSIDE = "outside_collapse";
     static final String K_LANDSCAPE = "hide_landscape";
+    static final String K_PILL_W = "pill_w_dp";
+    static final String K_PILL_H = "pill_h_dp";
+    static final String K_CARD_W = "card_w_dp";
+    static final String K_CARD_H = "card_h_dp";
+    static final String K_GRADIENT = "gradient";
 
     int offsetDp = 0;       // geser vertikal (dp), negatif = naik
     int sizePct = 100;      // skala ukuran pil
@@ -29,6 +34,11 @@ final class Cfg {
     int collapseSec = 6;    // auto-kecil setelah diperluas
     boolean outside = true; // tap layar di luar pil -> mengecil
     boolean hideLandscape = true;
+    int pillWidthDp = 130;  // lebar pil kecil
+    int pillHeightDp = 34;  // tinggi ("panjang") pil kecil
+    int cardWidthDp = 330;  // lebar kartu saat diperluas
+    int cardHeightDp = 165; // tinggi kartu saat diperluas
+    boolean gradient = true; // gradien warna dari sampul album
 
     static Cfg from(SharedPreferences p) {
         Cfg c = new Cfg();
@@ -42,6 +52,11 @@ final class Cfg {
         c.collapseSec = p.getInt(K_COLLAPSE, c.collapseSec);
         c.outside = p.getBoolean(K_OUTSIDE, c.outside);
         c.hideLandscape = p.getBoolean(K_LANDSCAPE, c.hideLandscape);
+        c.pillWidthDp = p.getInt(K_PILL_W, c.pillWidthDp);
+        c.pillHeightDp = p.getInt(K_PILL_H, c.pillHeightDp);
+        c.cardWidthDp = p.getInt(K_CARD_W, c.cardWidthDp);
+        c.cardHeightDp = p.getInt(K_CARD_H, c.cardHeightDp);
+        c.gradient = p.getBoolean(K_GRADIENT, c.gradient);
         if (c.sizePct < 50) c.sizePct = 50;
         if (c.sizePct > 200) c.sizePct = 200;
         return c;

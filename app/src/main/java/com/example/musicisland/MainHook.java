@@ -26,6 +26,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (hooked) return;
                     try {
+                        // Tanpa cast ke Application: ambil lewat ActivityThread (cara yang aman di MIUI).
                         Object app = XposedHelpers.callStaticMethod(
                                 XposedHelpers.findClass("android.app.ActivityThread", null),
                                 "currentApplication");

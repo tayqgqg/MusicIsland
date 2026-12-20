@@ -59,10 +59,19 @@ public class SettingsActivity extends Activity {
 
         section("Posisi & ukuran");
         slider("Geser vertikal", Cfg.K_OFFSET, -20, 40, d.offsetDp, " dp");
-        slider("Ukuran pil", Cfg.K_SIZE, 70, 150, d.sizePct, " %");
+        slider("Skala keseluruhan", Cfg.K_SIZE, 70, 150, d.sizePct, " %");
+
+        section("Pil kecil");
+        slider("Lebar pil", Cfg.K_PILL_W, 80, 240, d.pillWidthDp, " dp");
+        slider("Tinggi pil (panjang)", Cfg.K_PILL_H, 24, 64, d.pillHeightDp, " dp");
+
+        section("Kartu (saat diperluas)");
+        slider("Lebar kartu", Cfg.K_CARD_W, 240, 400, d.cardWidthDp, " dp");
+        slider("Tinggi kartu (panjang)", Cfg.K_CARD_H, 120, 260, d.cardHeightDp, " dp");
 
         section("Warna");
         colorField("Latar pil", Cfg.K_BG, d.bgRgb);
+        toggle("Gradien warna dari sampul album", Cfg.K_GRADIENT, d.gradient);
         slider("Transparansi latar (opasitas)", Cfg.K_BG_ALPHA, 30, 100, d.bgAlpha, " %");
         colorField("Teks & ikon", Cfg.K_TEXT, d.textRgb);
         colorField("Equalizer", Cfg.K_ACCENT, d.accentRgb);
