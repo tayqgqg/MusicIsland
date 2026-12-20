@@ -86,6 +86,7 @@ public class SettingsActivity extends Activity {
         section("Notifikasi");
         toggle("Tampilkan notifikasi sebagai pil (menggantikan heads-up bawaan)", Cfg.K_NOTIF_PILL, d.notifPill);
         slider("Lama pil notifikasi", Cfg.K_NOTIF_SEC, 2, 15, d.notifSec, " dtk");
+        toggle("Perluas notifikasi: geser ke bawah atau tahan (balas cepat & tombol aksi)", Cfg.K_NOTIF_EXPAND, d.notifExpand);
 
         section("Perilaku");
         slider("Tetap tampil setelah pause", Cfg.K_PAUSE, 0, 30, d.pauseSec, " dtk");
