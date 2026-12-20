@@ -54,6 +54,20 @@ public class IslandController {
     /** TYPE_STATUS_BAR_PANEL (API tersembunyi, jadi pakai angkanya). Alternatif: 2006 (TYPE_SYSTEM_OVERLAY). */
     private static final int WINDOW_TYPE = 2014;
 
+    /**
+     * Tabel gaya animasi (urutan = Cfg.ANIM_NAMES). Kolom: response buka, damping buka,
+     * response tutup, damping tutup, skala awal isi kartu.
+     * Response lebih kecil = lebih cepat; damping 1 = tanpa membal, makin kecil makin membal.
+     */
+    private static final float[][] ANIM = {
+            {0.42f, 0.78f, 0.36f, 0.88f, 0.90f}, // iOS
+            {0.46f, 0.90f, 0.40f, 0.95f, 0.94f}, // OxygenOS
+            {0.40f, 1.00f, 0.34f, 1.00f, 0.96f}, // One UI
+            {0.52f, 0.60f, 0.42f, 0.72f, 0.85f}, // HyperOS
+            {0.44f, 0.82f, 0.38f, 0.90f, 0.92f}, // Pixel / Material
+            {0.30f, 1.00f, 0.30f, 1.00f, 1.00f}, // tanpa animasi (tidak dipakai)
+    };
+
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
     private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
 
@@ -209,10 +223,16 @@ public class IslandController {
             String a = i.getAction();
             if (a == null) return;
             if (Cfg.ACTION_RELOAD.equals(a)) {
+                handler.removeCallbacks(demoOpen);
+                handler.removeCallbacks(demoClose);
                 if (i.getBooleanExtra("preview", false)) {
-                    previewUntil = SystemClock.uptimeMillis() + 6000;
+                    previewUntil = SystemClock.uptimeMillis() + 7000;
                 }
                 reload();
+                if (i.getBooleanExtra("demo", false)) {
+                    handler.postDelayed(demoOpen, 600);
+                    handler.postDelayed(demoClose, 3600);
+                }
                 return;
             }
             if (Intent.ACTION_SCREEN_OFF.equals(a)) screenOn = false;
@@ -266,6 +286,21 @@ public class IslandController {
         @Override
         public void run() {
             applyVisibility();
+        }
+    };
+
+    /** Dipakai tombol "Coba animasi": buka lalu tutup otomatis. */
+    private final Runnable demoOpen = new Runnable() {
+        @Override
+        public void run() {
+            if (attached) setExpanded(true);
+        }
+    };
+
+    private final Runnable demoClose = new Runnable() {
+        @Override
+        public void run() {
+            if (attached && expanded) setExpanded(false);
         }
     };
 
@@ -445,7 +480,7 @@ public class IslandController {
 
         pillH = dp(cfg.pillHeightDp);
         panelRadius = dp(28);
-        margin = dp(14);
+        margin = dp(24);
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         int pad = dp(16);
         cardW = Math.min(dp(cfg.cardWidthDp), screenW - dp(16));
@@ -815,7 +850,8 @@ public class IslandController {
         expandedCard.setVisibility(cIn <= 0.01f ? View.INVISIBLE : View.VISIBLE);
         expandedCard.setPivotX((cardW - 2 * dp(16)) / 2f);
         expandedCard.setPivotY(0f);
-        float s2 = 0.9f + 0.1f * pc;
+        float s0 = animParams()[4];
+        float s2 = s0 + (1f - s0) * pc;
         expandedCard.setScaleX(s2);
         expandedCard.setScaleY(s2);
         shade.setAlpha(pc);
@@ -925,8 +961,21 @@ public class IslandController {
         XposedHelpers.callMethod(info, "setTouchableInsets", 3); // TOUCHABLE_INSETS_REGION
     }
 
+    private float[] animParams() {
+        int i = Math.max(0, Math.min(ANIM.length - 1, cfg.animStyle));
+        return ANIM[i];
+    }
+
+    private void tuneSprings(boolean expanding) {
+        float[] a = animParams();
+        float speed = Math.max(0.25f, cfg.animSpeedPct / 100f);
+        if (expanding) pSpring.tune(a[0] / speed, a[1]);
+        else pSpring.tune(a[2] / speed, a[3]);
+        wSpring.tune(0.40f / speed, 0.85f);
+    }
+
     private void startAnim() {
-        if (!attached) {
+        if (!attached || cfg.animStyle == Cfg.ANIM_NONE) {
             pSpring.snap(pSpring.target);
             wSpring.snap(wSpring.target);
             render();
@@ -936,6 +985,7 @@ public class IslandController {
         if (animating) return;
         animating = true;
         lastFrameNanos = 0;
+        tuneSprings(pSpring.target > 0.5f);
         growWindow();
         Choreographer.getInstance().postFrameCallback(frame);
     }
@@ -951,9 +1001,7 @@ public class IslandController {
     private void setExpanded(boolean e) {
         if (expanded != e) {
             expanded = e;
-            if (e) pSpring.tune(0.42f, 0.78f);
-            else pSpring.tune(0.36f, 0.88f);
-            wSpring.tune(0.40f, 0.85f);
+            tuneSprings(e);
             pSpring.target = e ? 1f : 0f;
             startAnim();
         }

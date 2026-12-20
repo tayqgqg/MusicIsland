@@ -23,6 +23,19 @@ final class Cfg {
     static final String K_CARD_W = "card_w_dp";
     static final String K_CARD_H = "card_h_dp";
     static final String K_GRADIENT = "gradient";
+    static final String K_ANIM_STYLE = "anim_style";
+    static final String K_ANIM_SPEED = "anim_speed";
+
+    /** Urutan harus sama dengan tabel ANIM di IslandController. */
+    static final String[] ANIM_NAMES = {
+            "iOS (pegas, membal halus)",
+            "OxygenOS (lembut, nyaris tanpa membal)",
+            "One UI (ease-out tanpa membal)",
+            "HyperOS (pegas membal)",
+            "Pixel / Material (seimbang)",
+            "Tanpa animasi"
+    };
+    static final int ANIM_NONE = 5;
 
     int offsetDp = 0;       // geser vertikal (dp), negatif = naik
     int sizePct = 100;      // skala ukuran pil
@@ -39,6 +52,8 @@ final class Cfg {
     int cardWidthDp = 330;  // lebar kartu saat diperluas
     int cardHeightDp = 165; // tinggi kartu saat diperluas
     boolean gradient = true; // gradien warna dari sampul album
+    int animStyle = 0;      // indeks ANIM_NAMES
+    int animSpeedPct = 100; // 50..200, makin besar makin cepat
 
     static Cfg from(SharedPreferences p) {
         Cfg c = new Cfg();
@@ -57,6 +72,11 @@ final class Cfg {
         c.cardWidthDp = p.getInt(K_CARD_W, c.cardWidthDp);
         c.cardHeightDp = p.getInt(K_CARD_H, c.cardHeightDp);
         c.gradient = p.getBoolean(K_GRADIENT, c.gradient);
+        c.animStyle = p.getInt(K_ANIM_STYLE, c.animStyle);
+        c.animSpeedPct = p.getInt(K_ANIM_SPEED, c.animSpeedPct);
+        if (c.animStyle < 0 || c.animStyle >= ANIM_NAMES.length) c.animStyle = 0;
+        if (c.animSpeedPct < 25) c.animSpeedPct = 25;
+        if (c.animSpeedPct > 300) c.animSpeedPct = 300;
         if (c.sizePct < 50) c.sizePct = 50;
         if (c.sizePct > 200) c.sizePct = 200;
         return c;

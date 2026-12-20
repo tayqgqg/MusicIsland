@@ -10,12 +10,15 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -76,6 +79,10 @@ public class SettingsActivity extends Activity {
         colorField("Teks & ikon", Cfg.K_TEXT, d.textRgb);
         colorField("Equalizer", Cfg.K_ACCENT, d.accentRgb);
 
+        section("Animasi");
+        choice("Gaya animasi", Cfg.K_ANIM_STYLE, Cfg.ANIM_NAMES, d.animStyle);
+        slider("Kecepatan animasi", Cfg.K_ANIM_SPEED, 50, 200, d.animSpeedPct, " %");
+
         section("Perilaku");
         slider("Tetap tampil setelah pause", Cfg.K_PAUSE, 0, 30, d.pauseSec, " dtk");
         slider("Auto-kecil setelah diperluas", Cfg.K_COLLAPSE, 2, 30, d.collapseSec, " dtk");
@@ -93,6 +100,14 @@ public class SettingsActivity extends Activity {
                 notifyReload(true);
             }
         });
+        Button demo = new Button(this);
+        demo.setText("Coba animasi");
+        demo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                notifyReload(true, true);
+            }
+        });
         Button reset = new Button(this);
         reset.setText("Reset");
         reset.setOnClickListener(new View.OnClickListener() {
@@ -104,6 +119,7 @@ public class SettingsActivity extends Activity {
             }
         });
         row.addView(preview);
+        row.addView(demo);
         row.addView(reset);
         box.addView(row);
 
@@ -123,9 +139,41 @@ public class SettingsActivity extends Activity {
     }
 
     private void notifyReload(boolean preview) {
+        notifyReload(preview, false);
+    }
+
+    /** demo = pil otomatis membuka lalu menutup supaya animasinya kelihatan. */
+    private void notifyReload(boolean preview, boolean demo) {
         Intent i = new Intent(Cfg.ACTION_RELOAD);
         i.putExtra("preview", preview);
+        i.putExtra("demo", demo);
         sendBroadcast(i);
+    }
+
+    private void choice(String label, final String key, String[] names, final int def) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setPadding(0, dp(14), 0, 0);
+        box.addView(tv);
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(ad);
+        int cur = Math.max(0, Math.min(names.length - 1, sp.getInt(key, def)));
+        spinner.setSelection(cur, false);
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (sp.getInt(key, def) == pos) return;
+                sp.edit().putInt(key, pos).commit();
+                notifyReload(true, true);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        box.addView(spinner);
     }
 
     private void slider(final String label, final String key, final int min, final int max,
@@ -150,7 +198,7 @@ public class SettingsActivity extends Activity {
             @Override
             public void onStopTrackingTouch(SeekBar s) {
                 sp.edit().putInt(key, s.getProgress() + min).commit();
-                notifyReload(true);
+                notifyReload(true, Cfg.K_ANIM_SPEED.equals(key));
             }
         });
         box.addView(tv);
