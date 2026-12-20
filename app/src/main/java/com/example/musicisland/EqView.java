@@ -8,65 +8,69 @@ import android.graphics.RectF;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
 
-/** Indikator equalizer tiga batang yang bergerak saat lagu diputar. */
+/** Equalizer kecil: 4 batang yang bergerak saat musik diputar. */
 final class EqView extends View {
-    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF r = new RectF();
-    private final ValueAnimator anim;
-    private float phase = 0f;
-    private boolean running = false;
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rect = new RectF();
+    private ValueAnimator anim;
+    private boolean running;
+    private float phase;
 
-    EqView(Context c) {
+    EqView(Context c, int color) {
         super(c);
-        p.setColor(0xFF4ADE80);
-        anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(900);
-        anim.setRepeatCount(ValueAnimator.INFINITE);
-        anim.setInterpolator(new LinearInterpolator());
-        anim.addUpdateListener(a -> {
-            phase = (float) a.getAnimatedValue();
-            invalidate();
-        });
+        paint.setColor(color);
     }
 
-    void start() {
-        running = true;
-        if (isAttachedToWindow() && !anim.isRunning()) anim.start();
+    void setRunning(boolean r) {
+        running = r;
+        sync();
         invalidate();
     }
 
-    void stop() {
-        running = false;
-        anim.cancel();
-        invalidate();
+    private void sync() {
+        if (running && isAttachedToWindow()) {
+            if (anim == null) {
+                anim = ValueAnimator.ofFloat(0f, (float) (2 * Math.PI));
+                anim.setDuration(900);
+                anim.setRepeatCount(ValueAnimator.INFINITE);
+                anim.setInterpolator(new LinearInterpolator());
+                anim.addUpdateListener(a -> {
+                    phase = (Float) a.getAnimatedValue();
+                    invalidate();
+                });
+            }
+            if (!anim.isRunning()) anim.start();
+        } else if (anim != null) {
+            anim.cancel();
+        }
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (running && !anim.isRunning()) anim.start();
+        sync();
     }
 
     @Override
     protected void onDetachedFromWindow() {
+        if (anim != null) anim.cancel();
         super.onDetachedFromWindow();
-        anim.cancel();
     }
 
     @Override
-    protected void onDraw(Canvas c) {
+    protected void onDraw(Canvas canvas) {
+        int n = 4;
         float w = getWidth(), h = getHeight();
-        int bars = 3;
         float gap = w * 0.12f;
-        float bw = (w - gap * (bars - 1)) / bars;
-        for (int i = 0; i < bars; i++) {
+        float bw = (w - gap * (n - 1)) / n;
+        for (int i = 0; i < n; i++) {
             float amp = running
-                    ? 0.35f + 0.65f * (0.5f + 0.5f * (float) Math.sin(2 * Math.PI * (phase + i * 0.33f)))
+                    ? 0.35f + 0.65f * (0.5f + 0.5f * (float) Math.sin(phase * (1 + (i % 3)) + i * 1.7f))
                     : 0.3f;
             float bh = h * amp;
             float left = i * (bw + gap);
-            r.set(left, h - bh, left + bw, h);
-            c.drawRoundRect(r, bw / 2f, bw / 2f, p);
+            rect.set(left, h - bh, left + bw, h);
+            canvas.drawRoundRect(rect, bw / 2f, bw / 2f, paint);
         }
     }
 }
