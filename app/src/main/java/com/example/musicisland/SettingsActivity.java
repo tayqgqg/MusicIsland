@@ -83,6 +83,10 @@ public class SettingsActivity extends Activity {
         choice("Gaya animasi", Cfg.K_ANIM_STYLE, Cfg.ANIM_NAMES, d.animStyle);
         slider("Kecepatan animasi", Cfg.K_ANIM_SPEED, 50, 200, d.animSpeedPct, " %");
 
+        section("Notifikasi");
+        toggle("Tampilkan notifikasi sebagai pil (menggantikan heads-up bawaan)", Cfg.K_NOTIF_PILL, d.notifPill);
+        slider("Lama pil notifikasi", Cfg.K_NOTIF_SEC, 2, 15, d.notifSec, " dtk");
+
         section("Perilaku");
         slider("Tetap tampil setelah pause", Cfg.K_PAUSE, 0, 30, d.pauseSec, " dtk");
         slider("Auto-kecil setelah diperluas", Cfg.K_COLLAPSE, 2, 30, d.collapseSec, " dtk");
@@ -109,6 +113,17 @@ public class SettingsActivity extends Activity {
                 notifyReload(true, true);
             }
         });
+        Button demoNotif = new Button(this);
+        demoNotif.setText("Coba notifikasi");
+        demoNotif.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Cfg.ACTION_RELOAD);
+                i.putExtra("preview", false);
+                i.putExtra("demo_notif", true);
+                sendBroadcast(i);
+            }
+        });
         Button reset = new Button(this);
         reset.setText("Reset");
         reset.setOnClickListener(new View.OnClickListener() {
@@ -121,6 +136,7 @@ public class SettingsActivity extends Activity {
         });
         row.addView(preview);
         row.addView(demo);
+        row.addView(demoNotif);
         row.addView(reset);
         box.addView(row);
 

@@ -1,6 +1,7 @@
 package com.example.musicisland;
 
 import android.app.KeyguardManager;
+import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
@@ -14,6 +15,9 @@ import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
+import android.service.notification.StatusBarNotification;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadata;
 import android.media.Rating;
@@ -137,6 +141,17 @@ public class IslandController {
         }
     }
 
+    // ---- pil notifikasi
+    private LinearLayout notifRow;
+    private ImageView notifIcon;
+    private TextView notifTitle, notifText;
+    private final Spring nSpring = new Spring(); // 0 = tidak ada notifikasi, 1 = pil notifikasi
+    private boolean notifVisible, musicShown;
+    private PendingIntent notifIntent;
+    private int notifW, notifH;
+    private long swipeAt;
+    private float downY;
+
     private boolean headsUp;
     private Object hunMgr;
     private int hunIdle;
@@ -233,10 +248,14 @@ public class IslandController {
             if (Cfg.ACTION_RELOAD.equals(a)) {
                 handler.removeCallbacks(demoOpen);
                 handler.removeCallbacks(demoClose);
+                handler.removeCallbacks(demoNotif);
                 if (i.getBooleanExtra("preview", false)) {
                     previewUntil = SystemClock.uptimeMillis() + 7000;
                 }
                 reload();
+                if (i.getBooleanExtra("demo_notif", false)) {
+                    handler.postDelayed(demoNotif, 600);
+                }
                 if (i.getBooleanExtra("demo", false)) {
                     handler.postDelayed(demoOpen, 600);
                     handler.postDelayed(demoClose, 3600);
@@ -369,6 +388,159 @@ public class IslandController {
             } else {
                 handler.postDelayed(this, 300);
             }
+        }
+    };
+
+    // ------------------------------------------------------------------ pil notifikasi
+
+    private boolean allowedNow() {
+        boolean locked = false;
+        try {
+            locked = km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+        }
+        return started && screenOn && !locked && !(cfg.hideLandscape && !portrait);
+    }
+
+    private static boolean skipCategory(String c) {
+        return Notification.CATEGORY_CALL.equals(c) || Notification.CATEGORY_ALARM.equals(c)
+                || Notification.CATEGORY_NAVIGATION.equals(c) || Notification.CATEGORY_TRANSPORT.equals(c)
+                || Notification.CATEGORY_PROGRESS.equals(c) || Notification.CATEGORY_SERVICE.equals(c);
+    }
+
+    /**
+     * Dipanggil dari hook HeadsUpManager.showNotification. Return true kalau pil mengambil alih
+     * notifikasi ini; heads-up bawaan lalu dilewati. Telepon, alarm, navigasi, notifikasi
+     * berjalan (ongoing), dan yang punya full-screen intent tetap memakai tampilan bawaan.
+     */
+    boolean takeOver(Object entry) {
+        try {
+            if (!cfg.notifPill || !allowedNow() || root == null) return false;
+            Object o = null;
+            try {
+                o = XposedHelpers.callMethod(entry, "getSbn");
+            } catch (Throwable ignored) {
+            }
+            if (o == null) {
+                try {
+                    o = XposedHelpers.getObjectField(entry, "notification");
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!(o instanceof StatusBarNotification)) return false;
+            final StatusBarNotification sbn = (StatusBarNotification) o;
+            final Notification n = sbn.getNotification();
+            if (n == null || sbn.isOngoing() || n.fullScreenIntent != null) return false;
+            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return false;
+            if (skipCategory(n.category)) return false;
+            Bundle ex = n.extras;
+            if (ex == null) return false;
+            CharSequence t = ex.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence x = ex.getCharSequence(Notification.EXTRA_TEXT);
+            if (x == null) x = ex.getCharSequence(Notification.EXTRA_BIG_TEXT);
+            if (TextUtils.isEmpty(t) && TextUtils.isEmpty(x)) return false;
+            if (TextUtils.isEmpty(t)) {
+                try {
+                    t = ctx.getPackageManager().getApplicationLabel(
+                            ctx.getPackageManager().getApplicationInfo(sbn.getPackageName(), 0));
+                } catch (Throwable ignored) {
+                }
+            }
+            final CharSequence title = t, text = x;
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Drawable d = null;
+                    boolean tinted = false;
+                    try {
+                        Icon li = n.getLargeIcon();
+                        if (li != null) d = li.loadDrawable(ctx);
+                    } catch (Throwable ignored) {
+                    }
+                    if (d == null) {
+                        try {
+                            Icon si = n.getSmallIcon();
+                            if (si != null) {
+                                d = si.loadDrawable(ctx);
+                                tinted = true;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    showNotif(title, text, d, tinted, n.contentIntent);
+                }
+            });
+            return true;
+        } catch (Throwable t) {
+            log("takeOver gagal: " + t);
+            return false;
+        }
+    }
+
+    private void showNotif(CharSequence title, CharSequence text, Drawable icon, boolean tinted,
+                           PendingIntent pi) {
+        if (root == null || !started) return;
+        notifIntent = pi;
+        notifTitle.setText(title == null ? "" : title);
+        notifText.setText(text == null ? "" : text);
+        notifText.setVisibility(TextUtils.isEmpty(text) ? View.GONE : View.VISIBLE);
+        if (tinted) {
+            int pd = dp(8);
+            notifIcon.setPadding(pd, pd, pd, pd);
+            notifIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            notifIcon.setColorFilter(0xFFFFFFFF);
+        } else {
+            notifIcon.setPadding(0, 0, 0, 0);
+            notifIcon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            notifIcon.clearColorFilter();
+        }
+        notifIcon.setImageDrawable(icon);
+        notifVisible = true;
+        handler.removeCallbacks(notifTimeout);
+        handler.postDelayed(notifTimeout, Math.max(2, cfg.notifSec) * 1000L);
+        if (expanded) setExpanded(false);
+        nSpring.target = 1f;
+        applyVisibility();
+        if (!attached) {
+            // tidak boleh tampil sekarang (layar mati/terkunci): batalkan
+            notifVisible = false;
+            nSpring.snap(0f);
+            handler.removeCallbacks(notifTimeout);
+            return;
+        }
+        startAnim();
+    }
+
+    private void dismissNotif() {
+        if (!notifVisible) return;
+        notifVisible = false;
+        handler.removeCallbacks(notifTimeout);
+        nSpring.target = 0f;
+        startAnim();
+    }
+
+    private void openNotif() {
+        PendingIntent pi = notifIntent;
+        if (pi == null) return;
+        try {
+            pi.send();
+        } catch (Throwable t) {
+            log("buka notifikasi gagal: " + t);
+        }
+    }
+
+    private final Runnable notifTimeout = new Runnable() {
+        @Override
+        public void run() {
+            dismissNotif();
+        }
+    };
+
+    private final Runnable demoNotif = new Runnable() {
+        @Override
+        public void run() {
+            showNotif("Music Island", "Contoh notifikasi: ketuk untuk membuka, geser ke atas untuk menutup",
+                    null, false, null);
         }
     };
 
@@ -659,10 +831,40 @@ public class IslandController {
         elp.topMargin = pad;
         island.addView(expandedCard, elp);
 
+        // ---- pil notifikasi
+        notifW = Math.min(cardW, dp(300));
+        notifH = dp(52);
+        notifRow = new LinearLayout(ctx);
+        notifRow.setOrientation(LinearLayout.HORIZONTAL);
+        notifRow.setGravity(Gravity.CENTER_VERTICAL);
+        notifRow.setPadding(dp(12), 0, dp(16), 0);
+        notifIcon = makeCover(dp(17));
+        notifRow.addView(notifIcon, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        LinearLayout ncol = new LinearLayout(ctx);
+        ncol.setOrientation(LinearLayout.VERTICAL);
+        notifTitle = makeText(13f, true, textColor);
+        notifText = makeText(12f, false, dim);
+        ncol.addView(notifTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
+        ncol.addView(notifText, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout.LayoutParams nclp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        nclp.leftMargin = dp(10);
+        notifRow.addView(ncol, nclp);
+        island.addView(notifRow, new FrameLayout.LayoutParams(notifW, notifH, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        notifRow.setAlpha(0f);
+        notifRow.setVisibility(View.INVISIBLE);
+        notifVisible = false;
+        nSpring.snap(0f);
+
         // ---- aksi
         island.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (notifVisible) {
+                    if (SystemClock.uptimeMillis() - swipeAt < 400) return;
+                    openNotif();
+                    dismissNotif();
+                    return;
+                }
                 if (!expanded) {
                     setExpanded(true);
                 } else {
@@ -747,6 +949,23 @@ public class IslandController {
                 } catch (Throwable ignored) {
                 }
                 resetCollapseTimer();
+            }
+        });
+
+        // Geser ke atas pada pil notifikasi -> tutup.
+        island.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (!notifVisible) return false;
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    downY = e.getY();
+                } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    if (downY - e.getY() > dp(18)) {
+                        swipeAt = SystemClock.uptimeMillis();
+                        dismissNotif();
+                    }
+                }
+                return false;
             }
         });
 
@@ -902,13 +1121,29 @@ public class IslandController {
         float h = pillH + (cardH - pillH) * p;
         w = Math.max(Math.min(w, cardW + 2 * margin), pw * 0.92f);
         h = Math.max(Math.min(h, cardH + margin), pillH * 0.92f);
+        float r = (pillH / 2f) + (panelRadius - pillH / 2f) * pc;
+        float n = nSpring.x;
+        float nc = clamp01(n);
+        if (n > 0f) {
+            // bentuk melebur ke pil notifikasi
+            w = Math.min(w + (notifW - w) * n, cardW + 2 * margin);
+            h = Math.min(h + (notifH - h) * n, cardH + margin);
+            r = r + (notifH / 2f - r) * nc;
+        }
         visW = w;
         visH = h;
-        visR = (pillH / 2f) + (panelRadius - pillH / 2f) * pc;
+        visR = r;
         island.invalidateOutline();
+        // saat tidak ada musik, pil notifikasi memudar masuk (bukan pil kosong yang muncul tiba-tiba)
+        island.setAlpha(musicShown ? 1f : smooth(nc / 0.25f));
 
-        float cOut = 1f - smooth(pc / 0.35f);
-        float cIn = smooth((pc - 0.3f) / 0.55f);
+        float hideBase = 1f - smooth(nc / 0.4f);
+        float nIn = smooth((nc - 0.3f) / 0.6f);
+        notifRow.setAlpha(nIn);
+        notifRow.setVisibility(nIn <= 0.01f ? View.INVISIBLE : View.VISIBLE);
+
+        float cOut = (1f - smooth(pc / 0.35f)) * hideBase;
+        float cIn = smooth((pc - 0.3f) / 0.55f) * hideBase;
         collapsedRow.setAlpha(cOut);
         collapsedRow.setVisibility(cOut <= 0.01f ? View.INVISIBLE : View.VISIBLE);
         float s1 = 1f - 0.1f * pc;
@@ -922,8 +1157,8 @@ public class IslandController {
         float s2 = s0 + (1f - s0) * pc;
         expandedCard.setScaleX(s2);
         expandedCard.setScaleY(s2);
-        shade.setAlpha(pc);
-        shade.setVisibility(shadeOn && pc > 0.01f ? View.VISIBLE : View.INVISIBLE);
+        shade.setAlpha(pc * hideBase);
+        shade.setVisibility(shadeOn && pc * hideBase > 0.01f ? View.VISIBLE : View.INVISIBLE);
     }
 
     private void setWindowSize(int w, int h) {
@@ -948,6 +1183,10 @@ public class IslandController {
             growWindow();
             return;
         }
+        if (nSpring.target > 0.5f) {
+            setWindowSize(notifW, notifH);
+            return;
+        }
         setWindowSize(expanded ? cardW : pillW, expanded ? cardH : pillH);
     }
 
@@ -965,8 +1204,9 @@ public class IslandController {
             dt = Math.max(0.001f, Math.min(dt, 0.05f));
             pSpring.step(dt);
             wSpring.step(dt);
+            nSpring.step(dt);
             render();
-            if (pSpring.atRest() && wSpring.atRest()) {
+            if (pSpring.atRest() && wSpring.atRest() && nSpring.atRest()) {
                 finishAnim();
             } else {
                 Choreographer.getInstance().postFrameCallback(this);
@@ -1040,14 +1280,18 @@ public class IslandController {
         if (expanding) pSpring.tune(a[0] / speed, a[1]);
         else pSpring.tune(a[2] / speed, a[3]);
         wSpring.tune(0.40f / speed, 0.85f);
+        if (nSpring.target > 0.5f) nSpring.tune(a[0] / speed, a[1]);
+        else nSpring.tune(a[2] / speed, a[3]);
     }
 
     private void startAnim() {
         if (!attached || cfg.animStyle == Cfg.ANIM_NONE) {
             pSpring.snap(pSpring.target);
             wSpring.snap(wSpring.target);
+            nSpring.snap(nSpring.target);
             render();
             settleWindow();
+            if (attached && !notifVisible) applyVisibility();
             return;
         }
         if (animating) return;
@@ -1062,8 +1306,10 @@ public class IslandController {
         animating = false;
         pSpring.snap(pSpring.target);
         wSpring.snap(wSpring.target);
+        nSpring.snap(nSpring.target);
         render();
         settleWindow();
+        if (!notifVisible) applyVisibility(); // pil notifikasi selesai menutup: lepas window kalau tidak ada musik
     }
 
     private void setExpanded(boolean e) {
@@ -1128,7 +1374,9 @@ public class IslandController {
         } catch (Throwable ignored) {
         }
         boolean allowed = started && screenOn && !locked && !(headsUp && cfg.avoidHeadsUp) && !(cfg.hideLandscape && !portrait);
-        boolean show = allowed && ((current != null && (playing || recentPause)) || preview);
+        boolean musicShow = (current != null && (playing || recentPause)) || preview;
+        musicShown = musicShow;
+        boolean show = allowed && (musicShow || notifVisible || nSpring.x > 0.01f);
         if (next > 0) handler.postDelayed(applyRunnable, next + 50);
 
         if (show) attach();
@@ -1154,6 +1402,9 @@ public class IslandController {
     }
 
     private void detach() {
+        notifVisible = false;
+        nSpring.snap(0f);
+        handler.removeCallbacks(notifTimeout);
         handler.removeCallbacks(collapseRunnable);
         handler.removeCallbacks(tick);
         Choreographer.getInstance().removeFrameCallback(frame);

@@ -40,9 +40,28 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static int hookNamed(Class<?> c, String name, final boolean added) {
         try {
+            final boolean canTake = added && "showNotification".equals(name);
             int n = XposedBridge.hookAllMethods(c, name, new XC_MethodHook() {
                 @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!canTake || param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                    try {
+                        // hanya method void yang aman dilewati
+                        if (!(param.method instanceof java.lang.reflect.Method)
+                                || ((java.lang.reflect.Method) param.method).getReturnType() != void.class) return;
+                        IslandController i = IslandController.instance;
+                        if (i != null && i.takeOver(param.args[0])) {
+                            param.setResult(null);
+                            param.setObjectExtra("taken", Boolean.TRUE);
+                        }
+                    } catch (Throwable t) {
+                        XposedBridge.log("MusicIsland: takeOver gagal: " + t);
+                    }
+                }
+
+                @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.getObjectExtra("taken") != null) return;
                     IslandController i = IslandController.instance;
                     if (i != null) i.onHeadsUp(param.thisObject, added);
                 }
